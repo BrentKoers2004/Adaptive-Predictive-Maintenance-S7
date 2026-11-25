@@ -1,3 +1,7 @@
 pdmdata @ git+https://github.com/kokikwbt/predictive-maintenance.git
 ipython
 numpy
+polars
+scikit-learn
+streamlit
+river
