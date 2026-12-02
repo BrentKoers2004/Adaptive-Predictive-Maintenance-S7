@@ -2,6 +2,7 @@ import polars as pl
 import streamlit as st
 
 import plots
+from components import svg_download
 from constants import SENSORS, SUBSETS, TrainConfig
 from metrics import METRICS
 from models import MODELS
@@ -145,4 +146,6 @@ else:
     chosen = table[selected] if selected else table
     metric = st.selectbox("Metric", [name for name in METRICS if name in chosen.columns])
     # Runs without this metric have no value
-    st.altair_chart(plots.compare_runs(chosen.drop_nulls(metric), metric), width="stretch")
+    compare_chart = plots.compare_runs(chosen.drop_nulls(metric), metric)
+    st.altair_chart(compare_chart, width="stretch")
+    svg_download(compare_chart, f"runs_vergelijken_{metric}", key="svg_compare")

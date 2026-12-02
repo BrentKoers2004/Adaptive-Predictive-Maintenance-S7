@@ -2,10 +2,12 @@ import polars as pl
 import streamlit as st
 
 import plots
+from components import svg_download
 from constants import SENSORS, SUBSETS, DriftConfig, OnlineConfig
-from metrics import METRICS
+from metrics import METRICS, score_by_rul
 from models import ONLINE_MODELS
 from online import run_experiment
+from storage import load_online_run, online_run_names, save_online_run
 
 st.set_page_config(page_title="Online", layout="wide")
 
@@ -42,6 +44,16 @@ with st.sidebar:
         "Custom sensoren",
         help="Uit: pdmdata laat constante sensoren automatisch weg.",
     )
+
+    st.header("Opgeslagen runs")
+    # No cache, so a run saved just now shows up immediately
+    saved = online_run_names()
+    if not saved:
+        st.caption("Nog geen online runs opgeslagen.")
+    else:
+        saved_id = st.selectbox("Run", list(saved), format_func=saved.get)
+        if st.button("Laden", use_container_width=True):
+            st.session_state["online_result"] = load_online_run(saved_id)
 
 
 st.title("Online learning met concept drift")
@@ -115,6 +127,7 @@ with st.form("online_form"):
             step=50,
             help="Grootte van het schuivende venster voor de prequentiële metrics. 500 rijen is ongeveer 2 motoren.",
         )
+        save_model = st.checkbox("Model opslaan", help="Per model twee bestanden: met en zonder drift. Forest is groot.")
 
     sensors = None
     if custom_sensors:
@@ -127,7 +140,7 @@ with st.form("online_form"):
                 format_func=lambda s: f"{s} · {SENSORS[s]}",
             )
 
-    submitted = st.form_submit_button("Stroom draaien", type="primary", use_container_width=True)
+    submitted = st.form_submit_button("Stroom draaien en opslaan", type="primary", use_container_width=True)
 
 
 # ---------- Run ----------
@@ -162,11 +175,15 @@ if submitted:
 
         try:
             with st.spinner("Stroom draaien..."):
-                # Kept in the session so the result stays when other widgets change
-                st.session_state["online_result"] = run_experiment(config)
+                run_result = run_experiment(config)
+                run_id = save_online_run(run_result, save_model=save_model)
         except ValueError as error:
             # Invalid choices detected in drift.py
             st.error(str(error))
+        else:
+            # Kept in the session so the result stays when other widgets change
+            st.session_state["online_result"] = run_result
+            st.toast(f"Run {run_id} opgeslagen.")
 
 
 # ---------- Result ----------
@@ -210,21 +227,23 @@ log = log_col.toggle("Logaritmische schaal", disabled="adj_r2" in column)
 # Engine names follow the drift stream, the stream without drift has the same engines up to the drift
 main_stream = "drift" if config.drift is not None else "control"
 main_engines = engine_spans(predictions.filter(pl.col("stream") == main_stream))
-st.altair_chart(
-    plots.stream_metric(
-        predictions, column, STREAM_METRICS[column], result.drift_start, main_engines,
-        log=log and "adj_r2" not in column,
-    ),
-    width="stretch",
-    theme=None,
+metric_chart = plots.stream_metric(
+    predictions, column, STREAM_METRICS[column], result.drift_start, main_engines,
+    log=log and "adj_r2" not in column,
 )
+st.altair_chart(metric_chart, width="stretch", theme=None)
+svg_download(metric_chart, f"online_{config.subset}_{column}", key="svg_metric")
 
 
 # ---------- 3. True vs predicted RUL ----------
 st.header("RUL in de stroom")
 stream_names = predictions["stream"].unique(maintain_order=True).to_list()
-stream_name = st.radio("Stroom", stream_names, format_func=plots.STREAM_LABELS.get, horizontal=True)
-shown = predictions.filter(pl.col("stream") == stream_name)
+run_models = predictions["model"].unique(maintain_order=True).to_list()
+stream_col, model_col = st.columns(2)
+stream_name = stream_col.radio("Stroom", stream_names, format_func=plots.STREAM_LABELS.get, horizontal=True)
+# True RUL is always shown, models are toggled
+shown_models = model_col.pills("Modellen tonen", run_models, selection_mode="multi", default=run_models)
+shown = predictions.filter((pl.col("stream") == stream_name) & pl.col("model").is_in(shown_models or []))
 
 # Engines in stream order, the window picks a part of the stream
 order = shown["unit_number"].unique(maintain_order=True).to_list()
@@ -236,8 +255,43 @@ first, last = st.slider(
     value=(default_first + 1, min(len(order), default_first + 7)),
 )
 in_view = shown.filter(pl.col("unit_number").is_in(order[first - 1:last]))
-st.altair_chart(
-    plots.stream_rul(in_view, result.drift_start, engine_spans(shown)),
-    width="stretch",
-    theme=None,
+if in_view.is_empty():
+    st.info("Kies minstens één model om te tonen.")
+else:
+    rul_chart = plots.stream_rul(in_view, result.drift_start, engine_spans(shown))
+    st.altair_chart(rul_chart, width="stretch", theme=None)
+    svg_download(rul_chart, f"online_{config.subset}_rul_{stream_name}", key="svg_rul")
+
+
+# ---------- 4. Error per RUL range (deelvraag 1) ----------
+st.header("Fout per RUL-bereik")
+st.caption(
+    "Is de fout bij een hoge RUL groter dan bij een lage? "
+    "De baseline kijkt niet naar de sensoren. Waar een model nauwelijks beter is dan de baseline, "
+    "zit er in de sensoren weinig informatie over de RUL. Het hoogste bereik zijn de rijen op de RUL cap."
 )
+bin_stream_col, bin_metric_col, bin_model_col = st.columns(3)
+bin_stream = bin_stream_col.radio(
+    "Stroom",
+    stream_names,
+    # Without drift by default, so only one concept is in the result
+    index=stream_names.index("control"),
+    format_func=plots.STREAM_LABELS.get,
+    horizontal=True,
+    key="bin_stream",
+)
+# R2 is left out: inside one RUL range the true RUL barely varies, so R2 says little
+bin_metric = bin_metric_col.selectbox("Metric", [name for name in METRICS if "R2" not in name], key="bin_metric")
+bin_models = bin_model_col.pills("Modellen", run_models, selection_mode="multi", default=run_models, key="bin_models")
+
+if not bin_models:
+    st.info("Kies minstens één model om te tonen.")
+else:
+    binned = score_by_rul(
+        predictions.filter((pl.col("stream") == bin_stream) & pl.col("model").is_in(bin_models)),
+        (bin_metric,),
+        len(result.features),
+    )
+    bin_chart = plots.error_by_rul(binned, bin_metric)
+    st.altair_chart(bin_chart, width="stretch", theme=None)
+    svg_download(bin_chart, f"online_{config.subset}_fout_per_rul_{bin_metric}", key="svg_bins")

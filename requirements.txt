@@ -5,3 +5,4 @@ polars
 scikit-learn
 streamlit
 river
+vl-convert-python

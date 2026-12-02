@@ -2,3 +2,6 @@ venv/
 .venv/
 data/
 Dashboard/runs/
+Dashboard/online_runs/
+Lora/.venv/
+Lora/outputs/

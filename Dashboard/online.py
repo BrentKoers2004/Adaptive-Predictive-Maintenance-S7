@@ -24,6 +24,7 @@ y_true = a single RUL anwser as a int.
 class OnlineModelResult:
     scores: dict[str, dict[str, dict[str, float]]]   # {"drift": {"voor drift": {"RMSE": ...}, "na drift": {...}}, "control": {...}}
     predictions: pl.DataFrame                        # stream, stream_time, unit_number, cycle, concept, RUL, prediction, stream metrics
+    estimators: dict[str, object]                    # trained river model per stream, empty when loaded from disk
 
 
 @dataclass(frozen=True)
@@ -73,9 +74,12 @@ def _run_model(
 
     scores = {}
     predictions = []
+    estimators = {}
     for stream_name, stream_frame in streams.items():
         # Every stream starts with a new, empty model
-        result = run_online(stream_frame, features, name, config.random_state)
+        model = create_online_model(name, features, config.random_state)
+        result = run_online(stream_frame, features, model)
+        estimators[stream_name] = model
         # Control is split at the same moment, so both streams compare the same positions
         scores[stream_name] = score_phases(result, first_drift, config.metrics, n_features)
         predictions.append(
@@ -84,12 +88,15 @@ def _run_model(
         )
 
     # Relaxed: incremental has a float concept column, the control stream an integer one
-    return OnlineModelResult(scores=scores, predictions=pl.concat(predictions, how="vertical_relaxed"))
+    return OnlineModelResult(
+        scores=scores,
+        predictions=pl.concat(predictions, how="vertical_relaxed"),
+        estimators=estimators,
+    )
 
 
-def run_online(stream_frame: pl.DataFrame, features: tuple[str, ...], model_name: str, random_state: int):
-    # Selected model
-    model = create_online_model(model_name, features, random_state)
+def run_online(stream_frame: pl.DataFrame, features: tuple[str, ...], model):
+    # The model is made by the caller, so it can be kept and saved after the stream
 
     # These are the features with two added timecolumns, river requires them als internal clock
     X = stream_frame.select(*features, "stream_time", "failure_time")
@@ -103,7 +110,9 @@ def run_online(stream_frame: pl.DataFrame, features: tuple[str, ...], model_name
     ):
         if y_true is None:
             # Question: engine is still running, only predict
-            predictions[i] = model.predict_one(x)
+            # An empty Forest returns None, the other models 0; use 0 so all models start the same
+            prediction = model.predict_one(x)
+            predictions[i] = 0.0 if prediction is None else prediction
         else:
             # Answer: engine has failed, label is known, now learn
             model.learn_one(x, y_true)

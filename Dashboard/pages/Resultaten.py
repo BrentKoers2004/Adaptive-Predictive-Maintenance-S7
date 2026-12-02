@@ -2,6 +2,7 @@ import polars as pl
 import streamlit as st
 
 import plots
+from components import svg_download
 from storage import delete_run, load_all_predictions, load_runs
 
 st.set_page_config(page_title="Resultaten", layout="wide")
@@ -45,10 +46,14 @@ if validation.is_empty():
     st.info("Deze run heeft geen validatieset (validation fraction 0).")
 else:
     unit = st.selectbox("Motor", validation["unit_number"].unique().sort())
-    st.altair_chart(plots.motor_trajectory(validation, unit), width="stretch")
+    trajectory_chart = plots.motor_trajectory(validation, unit)
+    st.altair_chart(trajectory_chart, width="stretch")
+    svg_download(trajectory_chart, f"{names[run_id]}_motor_{unit}", key="svg_trajectory")
 
 
 # ---------- 2. Official test: one prediction per engine ----------
 st.subheader("Voorspeld vs. werkelijk (test)")
 st.caption("Eén punt per testmotor, op de laatste gemeten cyclus. Op de stippellijn is de voorspelling perfect.")
-st.altair_chart(plots.predicted_vs_actual(predictions.filter(pl.col("split") == "test")), width="stretch")
+test_chart = plots.predicted_vs_actual(predictions.filter(pl.col("split") == "test"))
+st.altair_chart(test_chart, width="stretch")
+svg_download(test_chart, f"{names[run_id]}_voorspeld_vs_werkelijk", key="svg_test")

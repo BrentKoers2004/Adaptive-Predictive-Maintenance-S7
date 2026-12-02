@@ -1,0 +1,12 @@
+# Separate env for the Timestral experiments (Python >= 3.10)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.4
+timestral @ git+https://github.com/mistralai/timestral.git
+tabtune==0.2.2
+peft
+pandas
+polars
+numpy
+scikit-learn
+matplotlib
+pdmdata @ git+https://github.com/kokikwbt/predictive-maintenance.git

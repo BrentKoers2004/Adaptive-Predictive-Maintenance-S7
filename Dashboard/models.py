@@ -1,4 +1,4 @@
-from river import forest, linear_model, tree, optim
+from river import dummy, forest, linear_model, optim, stats, tree
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 
@@ -44,10 +44,16 @@ def online_forest(random_state: int):
     return forest.AMFRegressor(seed=random_state)
 
 
+def online_mean(random_state: int):
+    # Baseline: ignores the sensors and predicts the mean RUL seen so far
+    return dummy.StatisticRegressor(stats.Mean())
+
+
 # Dashboard name -> function that builds a new, untrained online model
 ONLINE_MODELS = {
     "Linear": online_linear,
     "Tree": online_tree,
     "Forest": online_forest,
+    "Gemiddelde (baseline)": online_mean,
 }
 

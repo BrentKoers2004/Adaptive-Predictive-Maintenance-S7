@@ -1,0 +1,2 @@
+# Points pdmdata to the shared dataset in the repo root
+data_root = "../data/raw"

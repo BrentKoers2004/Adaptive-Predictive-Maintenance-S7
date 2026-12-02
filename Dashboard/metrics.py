@@ -71,6 +71,25 @@ def drift_start(result: pl.DataFrame) -> int | None:
     return None if start is None else int(start)
 
 
+def score_by_rul(predictions: pl.DataFrame, names: tuple[str, ...], n_features: int,
+                 bin_size: int = 25) -> pl.DataFrame:
+    # One score per model and RUL range, one row per metric so a chart can pick one
+    binned = predictions.with_columns((pl.col("RUL") // bin_size * bin_size).alias("rul_from"))
+    rows = []
+    for (model, rul_from), group in binned.group_by("model", "rul_from"):
+        scores = score(names, group["RUL"], group["prediction"], n_features)
+        for metric, value in scores.items():
+            rows.append({
+                "model": model,
+                "rul_from": rul_from,
+                "rul_range": f"{rul_from}-{rul_from + bin_size - 1}",
+                "rows": group.height,
+                "metric": metric,
+                "value": value,
+            })
+    return pl.DataFrame(rows).sort("rul_from", "model")
+
+
 def score_phases(result: pl.DataFrame, start: int | None, names: tuple[str, ...],
                  n_features: int) -> dict[str, dict[str, float]]:
     # One score per phase; without drift the whole stream is one phase

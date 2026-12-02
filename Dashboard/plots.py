@@ -129,6 +129,21 @@ def stream_rul(predictions: pl.DataFrame, drift_start: int | None, engines: pl.D
     return _stream_chart(lines, in_view, shown)
 
 
+def error_by_rul(scores: pl.DataFrame, metric: str) -> alt.Chart:
+    # One bar per model in every RUL range, ranges in RUL order
+    data = scores.filter(pl.col("metric") == metric)
+    ranges = data.unique("rul_from").sort("rul_from")["rul_range"].to_list()
+    bars = alt.Chart(data).mark_bar().encode(
+        x=alt.X("rul_range:N", sort=ranges, title="Werkelijke RUL (cycli)", axis=alt.Axis(labelAngle=0)),
+        xOffset=alt.XOffset("model:N"),
+        y=alt.Y("value:Q", title=metric),
+        color=alt.Color("model:N", scale=_color_scale(data["model"].unique(maintain_order=True)), title=None),
+        tooltip=[alt.Tooltip("model:N", title="Model"), alt.Tooltip("rul_range:N", title="RUL"),
+                 alt.Tooltip("value:Q", title=metric, format=".2f"), alt.Tooltip("rows:Q", title="Rijen")],
+    )
+    return _white(bars.properties(height=360))
+
+
 def _stream_chart(lines: alt.Chart, drift_start: int | None, engines: pl.DataFrame) -> alt.Chart:
     # Engine numbers on top, drift line, white layout
     layers = [lines, _engine_labels(engines)]
