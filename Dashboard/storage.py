@@ -10,13 +10,15 @@ import joblib
 import polars as pl
 
 from constants import DriftConfig, OnlineConfig, TrainConfig
-from online import OnlineModelResult, OnlineRunResult
+from online import OnlineRunResult
 from training import RunResult
 
 # Next to this file, independent of the working directory
 RUNS_DIR = Path(__file__).parent / "runs"
 # Separate folder, so the batch results page never sees online runs
 ONLINE_RUNS_DIR = Path(__file__).parent / "online_runs"
+# Layout of an online run; 2 = tidy tables with seeds. Older runs are not loaded.
+ONLINE_FORMAT = 2
 
 # Written last: a run without meta.json is incomplete and ignored
 META_FILE = "meta.json"
@@ -116,7 +118,7 @@ def run_name(subset: str, version: int) -> str:
 # ---------- Online runs ----------
 
 def save_online_run(result: OnlineRunResult, save_model: bool = False) -> str:
-    # Same layout as save_run, the stream metrics are in predictions.parquet
+    # Tidy tables with seed, model and stream as columns, one file per table
     subset = result.config.subset
     version = _next_version(subset, ONLINE_RUNS_DIR)
     run_id = f"{result.started_at:%Y-%m-%d_%H-%M-%S}_{subset}_V{version}_{config_id(result.config)}"
@@ -124,38 +126,42 @@ def save_online_run(result: OnlineRunResult, save_model: bool = False) -> str:
     run_dir.mkdir(parents=True)
 
     _write_json(run_dir / "config.json", asdict(result.config))
+    result.seeds.write_parquet(run_dir / "seeds.parquet")
+    result.scores.write_parquet(run_dir / "scores.parquet")
+    result.predictions.write_parquet(run_dir / "predictions.parquet")
 
-    for name, model in result.models.items():
-        model_dir = run_dir / _folder_name(name)
+    if save_model:
+        model_dir = run_dir / "models"
         model_dir.mkdir()
-        _write_json(model_dir / "metrics.json", {"model": name, "scores": model.scores})
-        model.predictions.write_parquet(model_dir / "predictions.parquet")
-        if save_model:
-            # One model per stream: with drift and without drift
-            for stream_name, estimator in model.estimators.items():
-                joblib.dump(estimator, model_dir / f"model_{stream_name}.joblib")
+        for job, estimator in result.estimators.items():
+            joblib.dump(estimator, model_dir / _model_file(job.model, job.stream, job.seed))
 
     _write_json(run_dir / META_FILE, {
+        "format": ONLINE_FORMAT,
         "version": version,
         "config_id": config_id(result.config),
         "started_at": result.started_at.isoformat(timespec="seconds"),
         "duration_s": round(result.duration_s, 2),
         "features": result.features,
-        "drift_start": result.drift_start,
         "versions": {package: metadata.version(package) for package in ("pdmdata", "river", "polars")},
     })
     return run_id
 
 
 def online_run_names() -> dict[str, str]:
-    # run_id -> readable name, newest first
+    # run_id -> readable name, newest first; runs in an older format are skipped
     names = {}
     for run_dir in _run_dirs(ONLINE_RUNS_DIR):
         meta = _read_json(run_dir / META_FILE)
+        if meta.get("format") != ONLINE_FORMAT:
+            continue
         config = _read_json(run_dir / "config.json")
         drift = config["drift"]
         drift_text = "geen drift" if drift is None else f"{drift['kind'].lower()} naar {drift['intro_subset']}"
-        names[run_dir.name] = f"{run_name(config['subset'], meta['version'])} · {drift_text} · {meta['started_at']}"
+        seeds_text = f"{len(config['seeds'])} seeds"
+        names[run_dir.name] = (
+            f"{run_name(config['subset'], meta['version'])} · {drift_text} · {seeds_text} · {meta['started_at']}"
+        )
     return names
 
 
@@ -163,30 +169,25 @@ def load_online_run(run_id: str) -> OnlineRunResult:
     # Everything the online page needs, without the model files
     run_dir = ONLINE_RUNS_DIR / run_id
     meta = _read_json(run_dir / META_FILE)
-    config = _online_config(_read_json(run_dir / "config.json"))
-
-    models = {}
-    for metrics_file in run_dir.glob("*/metrics.json"):
-        metrics = _read_json(metrics_file)
-        models[metrics["model"]] = OnlineModelResult(
-            scores=metrics["scores"],
-            predictions=pl.read_parquet(metrics_file.parent / "predictions.parquet"),
-            estimators={},
-        )
 
     return OnlineRunResult(
-        config=config,
+        config=_online_config(_read_json(run_dir / "config.json")),
         features=tuple(meta["features"]),
-        drift_start=meta["drift_start"],
-        # Same model order as chosen in the form
-        models={name: models[name] for name in config.models if name in models},
+        seeds=pl.read_parquet(run_dir / "seeds.parquet"),
+        scores=pl.read_parquet(run_dir / "scores.parquet"),
+        predictions=pl.read_parquet(run_dir / "predictions.parquet"),
+        estimators={},
         started_at=datetime.fromisoformat(meta["started_at"]),
         duration_s=meta["duration_s"],
     )
 
 
-def load_online_model(run_id: str, model: str, stream: str = "drift"):
-    return joblib.load(ONLINE_RUNS_DIR / run_id / _folder_name(model) / f"model_{stream}.joblib")
+def load_online_model(run_id: str, model: str, stream: str, seed: int):
+    return joblib.load(ONLINE_RUNS_DIR / run_id / "models" / _model_file(model, stream, seed))
+
+
+def _model_file(model: str, stream: str, seed: int) -> str:
+    return f"{_folder_name(model)}_{stream}_seed{seed}.joblib"
 
 
 def _online_config(data: dict) -> OnlineConfig:

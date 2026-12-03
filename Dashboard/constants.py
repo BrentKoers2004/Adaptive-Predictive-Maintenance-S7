@@ -110,7 +110,7 @@ class OnlineConfig:
     engines: tuple[int, int]           # (min, max) unit_number of the base engines in the stream
     sensors: tuple[str, ...] | None    # None = pdmdata drops constant columns
     rul_cap: int | None                # None = no cap
-    random_state: int
+    seeds: tuple[int, ...]             # one full repetition of the experiment per seed
     models: tuple[str, ...]            # names from ONLINE_MODELS
     metrics: tuple[str, ...]           # names from METRICS, for the score before and after drift
     window: int                        # rows in the prequential window

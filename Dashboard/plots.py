@@ -104,6 +104,51 @@ def stream_metric(predictions: pl.DataFrame, column: str, title: str, drift_star
     return _stream_chart(lines, drift_start, engines)
 
 
+def stream_metric_mean(summary: pl.DataFrame, title: str, has_drift: bool, log: bool = False) -> alt.Chart:
+    # Mean over seeds per model and stream, band = mean +- one standard deviation.
+    # x is aligned on the drift of every seed, so 0 is the drift start of all seeds.
+    data = _thin(
+        summary.with_columns(
+            pl.col("stream").replace_strict(STREAM_LABELS).alias("stroom"),
+            (pl.col("mean") - pl.col("std").fill_null(0)).alias("low"),
+            (pl.col("mean") + pl.col("std").fill_null(0)).alias("high"),
+        ),
+        "aligned_time",
+    )
+    if log:
+        # A log scale cannot show values <= 0
+        data = data.with_columns(pl.col("low").clip(lower_bound=data["mean"].min()))
+
+    x_title = "Tijd t.o.v. start drift (rij)" if has_drift else "Tijd in de stroom (rij)"
+    x = alt.X("aligned_time:Q", title=x_title)
+    y_scale = alt.Scale(type="log" if log else "linear")
+    color = alt.Color("model:N", scale=_color_scale(data["model"].unique(maintain_order=True)), title=None)
+    dash = alt.StrokeDash(
+        "stroom:N",
+        scale=alt.Scale(domain=list(STREAM_LABELS.values()), range=[[1, 0], [6, 4]]),
+        title=None,
+    )
+
+    band = alt.Chart(data).mark_area(opacity=0.15).encode(
+        x=x, y=alt.Y("low:Q", title=title, scale=y_scale), y2="high:Q", color=color, detail="stroom:N",
+    )
+    lines = alt.Chart(data).mark_line(strokeWidth=1.5).encode(
+        x=x,
+        y=alt.Y("mean:Q", title=title, scale=y_scale),
+        color=color,
+        strokeDash=dash,
+        tooltip=[alt.Tooltip("model:N", title="Model"), alt.Tooltip("stroom:N", title="Stroom"),
+                 alt.Tooltip("aligned_time:Q", title="Tijd"),
+                 alt.Tooltip("mean:Q", title="Gemiddelde", format=".2f"),
+                 alt.Tooltip("std:Q", title="Std", format=".2f"),
+                 alt.Tooltip("seeds:Q", title="Seeds")],
+    )
+    layers = [band, lines]
+    if has_drift:
+        layers.append(_drift_rule(0))
+    return _white(alt.layer(*layers).properties(height=360))
+
+
 def stream_rul(predictions: pl.DataFrame, drift_start: int | None, engines: pl.DataFrame) -> alt.Chart:
     # True RUL (sawtooth) and predicted RUL per model over a part of the stream
     actual = predictions.select(
@@ -129,19 +174,29 @@ def stream_rul(predictions: pl.DataFrame, drift_start: int | None, engines: pl.D
     return _stream_chart(lines, in_view, shown)
 
 
-def error_by_rul(scores: pl.DataFrame, metric: str) -> alt.Chart:
-    # One bar per model in every RUL range, ranges in RUL order
-    data = scores.filter(pl.col("metric") == metric)
+def error_by_rul(summary: pl.DataFrame, metric: str) -> alt.Chart:
+    # One bar per model in every RUL range (mean over seeds), whisker = min..max over seeds
+    data = summary.filter(pl.col("metric") == metric)
     ranges = data.unique("rul_from").sort("rul_from")["rul_range"].to_list()
+    x = alt.X("rul_range:N", sort=ranges, title="Werkelijke RUL (cycli)", axis=alt.Axis(labelAngle=0))
+    x_offset = alt.XOffset("model:N")
+    color = alt.Color("model:N", scale=_color_scale(data["model"].unique(maintain_order=True)), title=None)
+
     bars = alt.Chart(data).mark_bar().encode(
-        x=alt.X("rul_range:N", sort=ranges, title="Werkelijke RUL (cycli)", axis=alt.Axis(labelAngle=0)),
-        xOffset=alt.XOffset("model:N"),
-        y=alt.Y("value:Q", title=metric),
-        color=alt.Color("model:N", scale=_color_scale(data["model"].unique(maintain_order=True)), title=None),
+        x=x,
+        xOffset=x_offset,
+        y=alt.Y("mean:Q", title=metric),
+        color=color,
         tooltip=[alt.Tooltip("model:N", title="Model"), alt.Tooltip("rul_range:N", title="RUL"),
-                 alt.Tooltip("value:Q", title=metric, format=".2f"), alt.Tooltip("rows:Q", title="Rijen")],
+                 alt.Tooltip("mean:Q", title=f"{metric} (gemiddeld)", format=".2f"),
+                 alt.Tooltip("min:Q", title="Min over seeds", format=".2f"),
+                 alt.Tooltip("max:Q", title="Max over seeds", format=".2f"),
+                 alt.Tooltip("seeds:Q", title="Seeds"), alt.Tooltip("rows:Q", title="Rijen")],
     )
-    return _white(bars.properties(height=360))
+    whiskers = alt.Chart(data).mark_rule(color=TEXT_COLOR).encode(
+        x=x, xOffset=x_offset, y="min:Q", y2="max:Q",
+    )
+    return _white(alt.layer(bars, whiskers).properties(height=360))
 
 
 def _stream_chart(lines: alt.Chart, drift_start: int | None, engines: pl.DataFrame) -> alt.Chart:
@@ -183,12 +238,13 @@ def _white(chart: alt.LayerChart) -> alt.LayerChart:
     )
 
 
-def _thin(data: pl.DataFrame) -> pl.DataFrame:
+def _thin(data: pl.DataFrame, column: str = "stream_time") -> pl.DataFrame:
     # Keep every n-th moment so the chart stays under the Altair row limit
     step = math.ceil(data.height / MAX_ROWS)
     if step <= 1:
         return data
-    return data.filter(pl.col("stream_time") % step == 0)
+    # Shifted to start at 0, the aligned time can be negative
+    return data.filter((pl.col(column) - pl.col(column).min()) % step == 0)
 
 
 def _color_scale(names) -> alt.Scale:
