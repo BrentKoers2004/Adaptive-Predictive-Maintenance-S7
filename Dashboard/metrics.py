@@ -73,13 +73,14 @@ def drift_start(result: pl.DataFrame) -> int | None:
 
 def score_by_rul(predictions: pl.DataFrame, names: tuple[str, ...], n_features: int,
                  bin_size: int = 25) -> pl.DataFrame:
-    # One score per model and RUL range, one row per metric so a chart can pick one
+    # One score per seed, model and RUL range, one row per metric so a chart can pick one
     binned = predictions.with_columns((pl.col("RUL") // bin_size * bin_size).alias("rul_from"))
     rows = []
-    for (model, rul_from), group in binned.group_by("model", "rul_from"):
+    for (seed, model, rul_from), group in binned.group_by("seed", "model", "rul_from"):
         scores = score(names, group["RUL"], group["prediction"], n_features)
         for metric, value in scores.items():
             rows.append({
+                "seed": seed,
                 "model": model,
                 "rul_from": rul_from,
                 "rul_range": f"{rul_from}-{rul_from + bin_size - 1}",
@@ -87,7 +88,31 @@ def score_by_rul(predictions: pl.DataFrame, names: tuple[str, ...], n_features: 
                 "metric": metric,
                 "value": value,
             })
-    return pl.DataFrame(rows).sort("rul_from", "model")
+    return pl.DataFrame(rows).sort("rul_from", "model", "seed")
+
+
+# ---------- Aggregation over seeds ----------
+
+def summarize_seeds(scores: pl.DataFrame, by: list[str], value: str = "value") -> pl.DataFrame:
+    # Mean, spread and number of seeds per group; std is null with a single seed
+    return scores.group_by(by, maintain_order=True).agg(
+        pl.col(value).mean().alias("mean"),
+        pl.col(value).std().alias("std"),
+        pl.col(value).min().alias("min"),
+        pl.col(value).max().alias("max"),
+        pl.col("seed").n_unique().alias("seeds"),
+    )
+
+
+def mean_over_time(predictions: pl.DataFrame, column: str) -> pl.DataFrame:
+    # Stream metric per model and stream, averaged over seeds on the aligned time axis.
+    # Only moments that every seed reaches are kept, so the mean never silently mixes fewer seeds.
+    n_seeds = predictions["seed"].n_unique()
+    return (
+        summarize_seeds(predictions.drop_nulls(column), ["model", "stream", "aligned_time"], value=column)
+        .filter(pl.col("seeds") == n_seeds)
+        .sort("aligned_time")
+    )
 
 
 def score_phases(result: pl.DataFrame, start: int | None, names: tuple[str, ...],
